@@ -117,13 +117,48 @@
     }
   }
 
-  function sendHumanize(text) {
-    chrome.runtime.sendMessage({
-      type: "HUMANIZE_FROM_CONTENT",
-      text,
-      url: location.href,
-      title: document.title
+  function showReloadNotice() {
+    const note = document.createElement("div");
+    note.textContent = "Humanise was reloaded — refresh this page to continue.";
+    Object.assign(note.style, {
+      position: "fixed",
+      top: "16px",
+      right: "16px",
+      zIndex: "2147483647",
+      background: "#2f343a",
+      color: "#f6f5f1",
+      padding: "10px 14px",
+      borderRadius: "8px",
+      fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
+      fontSize: "13px",
+      boxShadow: "0 4px 14px rgba(0,0,0,0.25)"
     });
+    document.documentElement.appendChild(note);
+    setTimeout(() => note.remove(), 3500);
+  }
+
+  function sendHumanize(text) {
+    if (!chrome.runtime?.id) {
+      showReloadNotice();
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "HUMANIZE_FROM_CONTENT",
+          text,
+          url: location.href,
+          title: document.title
+        },
+        () => {
+          if (chrome.runtime.lastError?.message?.includes("invalidated")) {
+            showReloadNotice();
+          }
+        }
+      );
+    } catch {
+      showReloadNotice();
+    }
   }
 
   function showPillForSelection() {
@@ -740,21 +775,57 @@
     async function run() {
       updateToneUI();
       bodyEl.innerHTML = `<div class="loading"><span>Humanising</span><span class="dots"><span></span><span></span><span></span></span></div>`;
-      const res = await chrome.runtime.sendMessage({
-        type: "TRANSLATE_TEXT",
-        text,
-        tone: currentTone,
-        url: location.href,
-        title: document.title
-      });
-      if (res?.ok) {
+      try {
+        const res = await new Promise((resolve, reject) => {
+          let settled = false;
+          const port = chrome.runtime.connect({ name: "humanise-stream" });
+
+          port.onMessage.addListener((msg) => {
+            if (msg.type === "STREAM_CHUNK") {
+              const partial = window.HumaniseSchema
+                ? window.HumaniseSchema.extractPartialPlainEnglish(msg.accumulated)
+                : "";
+              const preview = partial || (msg.accumulated || "").trim();
+              if (preview) {
+                bodyEl.innerHTML = `<div class="body-content"><p>${escapeHtml(preview)}▍</p></div>`;
+              }
+            } else if (msg.type === "STREAM_RETRY") {
+              bodyEl.innerHTML = `<div class="loading"><span>Retrying (${escapeHtml(msg.error)})</span></div>`;
+            } else if (msg.type === "STREAM_DONE") {
+              settled = true;
+              port.disconnect();
+              resolve(msg);
+            } else if (msg.type === "STREAM_ERROR") {
+              settled = true;
+              port.disconnect();
+              reject(new Error(msg.error || "Translation failed."));
+            }
+          });
+
+          port.onDisconnect.addListener(() => {
+            if (!settled) {
+              reject(new Error(chrome.runtime.lastError?.message || "Stream disconnected."));
+            }
+          });
+
+          port.postMessage({
+            type: "TRANSLATE_STREAM",
+            text,
+            tone: currentTone,
+            url: location.href,
+            title: document.title
+          });
+        });
+
         lastResult = res.result;
-        bodyEl.innerHTML = `<div class="body-content">${renderSimpleMarkdown(res.result)}</div>`;
+        const paraCount = text.split(/\n+/).filter((p) => p.trim()).length;
+        const inputInfo = `<div style="margin-top:8px;font-size:11px;color:#6b6658;">Captured ${paraCount} paragraph${paraCount === 1 ? "" : "s"} (${text.length} chars) · ${escapeHtml(res.model || "")}</div>`;
+        bodyEl.innerHTML = `<div class="body-content">${renderSimpleMarkdown(res.result)}${inputInfo}</div>`;
         if (replaceRange && !replacedSpan) {
           replaceBtn.style.display = "inline-block";
         }
-      } else {
-        bodyEl.innerHTML = `<div class="error">${escapeHtml(res?.error || "Translation failed.")}</div>`;
+      } catch (err) {
+        bodyEl.innerHTML = `<div class="error">${escapeHtml(err?.message || "Translation failed.")}</div>`;
       }
     }
 

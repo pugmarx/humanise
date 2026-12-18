@@ -35,7 +35,18 @@
     setOllamaModel: document.getElementById("set-ollama-model"),
     settingsStatus: document.getElementById("settings-status"),
     testConnBtn: document.getElementById("test-conn-btn"),
-    saveSettingsBtn: document.getElementById("save-settings-btn")
+    saveSettingsBtn: document.getElementById("save-settings-btn"),
+    underHoodToggle: document.getElementById("under-hood-toggle"),
+    underHoodChevron: document.getElementById("under-hood-chevron"),
+    underHoodPanel: document.getElementById("under-hood-panel"),
+    benchModelA: document.getElementById("bench-model-a"),
+    benchModelB: document.getElementById("bench-model-b"),
+    runBenchBtn: document.getElementById("run-bench-btn"),
+    copyBenchBtn: document.getElementById("copy-bench-btn"),
+    toggleCasesBtn: document.getElementById("toggle-cases-btn"),
+    benchCases: document.getElementById("bench-cases"),
+    benchStatus: document.getElementById("bench-status"),
+    benchResults: document.getElementById("bench-results")
   };
 
   let currentView = "main";
@@ -120,6 +131,45 @@
     }
   }
 
+  function runTranslationStream(payload) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const port = chrome.runtime.connect({ name: "humanise-stream" });
+
+      port.onMessage.addListener((msg) => {
+        if (msg.type === "STREAM_CHUNK") {
+          const partial = window.HumaniseSchema
+            ? window.HumaniseSchema.extractPartialPlainEnglish(msg.accumulated)
+            : "";
+          const preview = partial || (msg.accumulated || "").trim();
+          el.resultCard.classList.remove("hidden");
+          el.resultBody.innerHTML = preview
+            ? `<p>${escapeHtml(preview)}<span class="stream-cursor">▍</span></p>`
+            : `<p class="hint">Receiving JSON stream…</p>`;
+        } else if (msg.type === "STREAM_RETRY") {
+          el.resultCard.classList.remove("hidden");
+          el.resultBody.innerHTML = `<p class="hint">Validation failed (${escapeHtml(msg.error)}). Retrying once…</p>`;
+        } else if (msg.type === "STREAM_DONE") {
+          settled = true;
+          port.disconnect();
+          resolve(msg);
+        } else if (msg.type === "STREAM_ERROR") {
+          settled = true;
+          port.disconnect();
+          reject(new Error(msg.error || "Translation failed."));
+        }
+      });
+
+      port.onDisconnect.addListener(() => {
+        if (!settled) {
+          reject(new Error(chrome.runtime.lastError?.message || "Stream disconnected."));
+        }
+      });
+
+      port.postMessage({ type: "TRANSLATE_STREAM", ...payload });
+    });
+  }
+
   async function runTranslation(followUpQuestion = "") {
     const text = el.sourceText.value.trim();
     if (!text) {
@@ -133,8 +183,7 @@
     if (followUpQuestion) el.followupBtn.disabled = true;
 
     try {
-      const res = await chrome.runtime.sendMessage({
-        type: "TRANSLATE_TEXT",
+      const res = await runTranslationStream({
         text,
         tone: currentTone,
         showFluff: el.fluffToggle.checked,
@@ -144,16 +193,20 @@
         previousReply: followUpQuestion ? lastResultText : undefined
       });
 
-      if (!res?.ok) {
-        showMainError(res?.error || "Translation failed.");
-        return;
-      }
-
       lastResultText = res.result;
-      el.resultBody.innerHTML = renderMarkdown(res.result);
+      const metaParts = [];
+      if (res.model) metaParts.push(res.model);
+      if (res.metrics?.latencyMs) metaParts.push(`${res.metrics.latencyMs}ms`);
+      if (res.metrics?.retried) metaParts.push("retried ×1");
+      const metaHtml = metaParts.length
+        ? `<div class="hint" style="margin-top: 8px;">${escapeHtml(metaParts.join(" · "))}</div>`
+        : "";
+      el.resultBody.innerHTML = renderMarkdown(res.result) + metaHtml;
       el.resultCard.classList.remove("hidden");
       if (followUpQuestion) el.followupInput.value = "";
     } catch (err) {
+      el.resultCard.classList.add("hidden");
+      el.resultBody.innerHTML = "";
       showMainError(err.message || "Unexpected error.");
     } finally {
       el.translateBtn.disabled = false;
@@ -213,7 +266,6 @@
   }
 
   async function tryGrabActiveSelection() {
-    if (el.sourceText.value.trim()) return;
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id || tab.url?.startsWith("chrome://")) return;
@@ -222,7 +274,7 @@
         func: () => window.getSelection()?.toString().trim() || ""
       });
       const selected = results?.[0]?.result;
-      if (selected) {
+      if (selected && selected !== el.sourceText.value.trim()) {
         el.sourceText.value = selected;
         lastPageMeta = { url: tab.url || "", title: tab.title || "" };
       }
@@ -386,9 +438,140 @@
     }
   });
 
+  let lastBenchmarkMarkdown = "";
+
+  function formatBenchRate(count, total) {
+    const pct = total ? Math.round((count / total) * 100) : 0;
+    return `${count}/${total} (${pct}%)`;
+  }
+
+  function renderBenchmarkResults(rows) {
+    const mdLines = [
+      "| Model | Success | Valid JSON (1st) | Valid JSON (Retry) | Avg Latency | Cost |",
+      "|---|---|---|---|---|---|"
+    ];
+
+    const trs = rows
+      .map((r) => {
+        const success = formatBenchRate(r.successes, r.total);
+        const first = formatBenchRate(r.validFirstTry, r.total);
+        const retry = formatBenchRate(r.validAfterRetry, r.total);
+        const cost = r.isLocal ? "$0.00000 (local)" : `$${(r.costUsd || 0).toFixed(5)}`;
+        mdLines.push(`| ${r.target} | ${success} | ${first} | ${retry} | ${r.avgLatencyMs}ms | ${cost} |`);
+        return `<tr>
+          <td>${escapeHtml(r.target)}</td>
+          <td>${escapeHtml(success)}</td>
+          <td>${escapeHtml(first)}</td>
+          <td>${escapeHtml(retry)}</td>
+          <td>${r.avgLatencyMs}ms</td>
+          <td>${escapeHtml(cost)}</td>
+        </tr>`;
+      })
+      .join("");
+
+    const errors = rows
+      .filter((r) => r.lastError && r.successes < r.total)
+      .map((r) => `<div class="hint" style="color:var(--danger);margin-top:4px;">${escapeHtml(r.target)}: ${escapeHtml(r.lastError)}</div>`)
+      .join("");
+
+    lastBenchmarkMarkdown = mdLines.join("\n");
+    el.benchResults.innerHTML = `<table class="bench-table">
+      <thead><tr><th>Model</th><th>Success</th><th>JSON 1st</th><th>JSON Retry</th><th>Latency</th><th>Cost</th></tr></thead>
+      <tbody>${trs}</tbody>
+    </table>${errors}`;
+    el.copyBenchBtn.classList.remove("hidden");
+  }
+
+  document.querySelectorAll(".collapse-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.collapseTarget;
+      const panel = targetId ? document.getElementById(targetId) : null;
+      if (!panel) return;
+      const isHidden = panel.classList.toggle("hidden");
+      const chevron = btn.querySelector(".collapse-chevron");
+      if (chevron) chevron.textContent = isHidden ? "▾" : "▴";
+    });
+  });
+
+  el.toggleCasesBtn?.addEventListener("click", () => {
+    const isHidden = el.benchCases.classList.toggle("hidden");
+    el.toggleCasesBtn.textContent = isHidden ? "View test cases" : "Hide test cases";
+    if (!isHidden && !el.benchCases.innerHTML) {
+      const tasks = window.HumaniseBaseline?.tasks || [];
+      el.benchCases.innerHTML = tasks
+        .map(
+          (t) => `<div class="bench-case-item">
+            <div class="bench-case-meta"><strong>${escapeHtml(t.id)}</strong> · ${escapeHtml(t.tone)} · fluff: ${t.showFluff ? "on" : "off"}</div>
+            <div class="bench-case-text">${escapeHtml(t.text)}</div>
+          </div>`
+        )
+        .join("");
+    }
+  });
+
+  el.copyBenchBtn?.addEventListener("click", async () => {
+    if (!lastBenchmarkMarkdown) return;
+    await navigator.clipboard.writeText(lastBenchmarkMarkdown);
+    el.copyBenchBtn.textContent = "Copied!";
+    setTimeout(() => {
+      el.copyBenchBtn.textContent = "Copy Table";
+    }, 1500);
+  });
+
+  el.runBenchBtn?.addEventListener("click", () => {
+    const models = [el.benchModelA.value.trim(), el.benchModelB.value.trim()].filter(Boolean);
+    if (models.length === 0) return;
+
+    el.runBenchBtn.disabled = true;
+    el.runBenchBtn.textContent = "Running…";
+    el.copyBenchBtn.classList.add("hidden");
+    el.benchResults.innerHTML = "";
+    el.benchStatus.classList.remove("hidden");
+    el.benchStatus.textContent = "Starting benchmark…";
+
+    const port = chrome.runtime.connect({ name: "humanise-stream" });
+    port.onMessage.addListener((msg) => {
+      if (msg.type === "BENCHMARK_PROGRESS") {
+        el.benchStatus.textContent = `Running ${msg.step}/${msg.totalSteps}: ${msg.target} (${msg.taskId})…`;
+      } else if (msg.type === "BENCHMARK_DONE") {
+        el.benchStatus.textContent = "Done!";
+        renderBenchmarkResults(msg.rows || []);
+        el.runBenchBtn.disabled = false;
+        el.runBenchBtn.textContent = "Run Benchmark";
+        port.disconnect();
+      } else if (msg.type === "BENCHMARK_ERROR") {
+        el.benchStatus.textContent = `Error: ${msg.error}`;
+        el.runBenchBtn.disabled = false;
+        el.runBenchBtn.textContent = "Run Benchmark";
+        port.disconnect();
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      if (el.runBenchBtn.disabled) {
+        el.runBenchBtn.disabled = false;
+        el.runBenchBtn.textContent = "Run Benchmark";
+      }
+    });
+
+    port.postMessage({
+      type: "RUN_BENCHMARK",
+      models,
+      overrideSettings: collectSettingsForm()
+    });
+  });
+
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === "RUN_PENDING_REQUEST") {
       consumePendingRequest();
+    }
+  });
+
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible" || el.translateBtn.disabled) return;
+    const consumed = await consumePendingRequest();
+    if (!consumed) {
+      await tryGrabActiveSelection();
     }
   });
 

@@ -84,34 +84,39 @@
       <!-- SETTINGS VIEW -->
       <section id="view-settings" class="hidden">
         <div class="card">
-          <div class="label-row">
-            <span class="label">Display &amp; Interaction</span>
+          <button class="secondary-btn collapse-toggle" data-collapse-target="display-panel">
+            <span>Display &amp; Interaction</span>
+            <span class="collapse-chevron">▾</span>
+          </button>
+          <div id="display-panel" class="hidden" style="margin-top: 10px;">
+            <div class="field">
+              <label for="set-display-mode">Toolbar Icon Opens</label>
+              <select id="set-display-mode">
+                <option value="sidepanel">Chrome Side Panel (Default)</option>
+                <option value="popup">Popup + On-Page Floating Card</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="set-default-tone">Default Tone</label>
+              <select id="set-default-tone">
+                <option value="plain">Plain &amp; Direct</option>
+                <option value="coffee">Over Coffee</option>
+                <option value="zero-jargon">Zero-Jargon</option>
+              </select>
+            </div>
+            <label class="toggle-row">
+              <span>Show "Humanise" pill when selecting text</span>
+              <input type="checkbox" id="set-floating-pill" checked />
+            </label>
           </div>
-          <div class="field">
-            <label for="set-display-mode">Toolbar Icon Opens</label>
-            <select id="set-display-mode">
-              <option value="sidepanel">Chrome Side Panel (Default)</option>
-              <option value="popup">Popup + On-Page Floating Card</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="set-default-tone">Default Tone</label>
-            <select id="set-default-tone">
-              <option value="plain">Plain &amp; Direct</option>
-              <option value="coffee">Over Coffee</option>
-              <option value="zero-jargon">Zero-Jargon</option>
-            </select>
-          </div>
-          <label class="toggle-row">
-            <span>Show "Humanise" pill when selecting text</span>
-            <input type="checkbox" id="set-floating-pill" checked />
-          </label>
         </div>
 
         <div class="card">
-          <div class="label-row">
-            <span class="label">AI Provider</span>
-          </div>
+          <button class="secondary-btn collapse-toggle" data-collapse-target="provider-panel">
+            <span>AI Provider &amp; Model</span>
+            <span class="collapse-chevron">▴</span>
+          </button>
+          <div id="provider-panel" style="margin-top: 10px;">
           <div class="field">
             <label for="set-provider">Provider</label>
             <select id="set-provider">
@@ -169,10 +174,39 @@
             <button class="secondary-btn" id="test-conn-btn" style="flex: 1;">Test Connection</button>
             <button class="primary-btn" id="save-settings-btn" style="flex: 1; margin-top: 0;">Save Settings</button>
           </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <button class="secondary-btn collapse-toggle" data-collapse-target="under-hood-panel">
+            <span>Under the hood</span>
+            <span class="collapse-chevron">▾</span>
+          </button>
+          <div id="under-hood-panel" class="hidden" style="margin-top: 10px;">
+            <div class="hint" style="margin-bottom: 8px;">Run the 6-task baseline set on two models to compare valid-JSON rate, latency, and cost.</div>
+            <div class="field">
+              <label for="bench-model-a">Model A (provider:model)</label>
+              <input type="text" id="bench-model-a" value="gemini:gemini-3.5-flash-lite" />
+            </div>
+            <div class="field">
+              <label for="bench-model-b">Model B (provider:model)</label>
+              <input type="text" id="bench-model-b" value="ollama:llama3.2" />
+            </div>
+            <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
+              <button class="primary-btn" id="run-bench-btn" style="flex: 1; margin-top: 0;">Run Benchmark</button>
+              <button class="secondary-btn hidden" id="copy-bench-btn">Copy Table</button>
+              <button class="secondary-btn" id="toggle-cases-btn">View test cases</button>
+            </div>
+            <div id="bench-cases" class="hidden" style="margin-bottom: 8px;"></div>
+            <div id="bench-status" class="hint hidden" style="margin-bottom: 6px;"></div>
+            <div id="bench-results" class="bench-table-wrap"></div>
+          </div>
         </div>
       </section>
     </main>
   </div>
+  <script src="schema.js"></script>
+  <script src="baseline.js"></script>
   <script src="ui.js"></script>
 </body>
 </html>
